@@ -1,24 +1,3 @@
-"""
-OUT OF POSITION - Player Classification System  (GUI only)
-
-Run:
-    python out_of_position.py
-
-Put this file in the SAME folder as your existing files:
-    knn.py  Logistic.py  tree.py  random_forest.py  gradient_boost.py  dataset
-
-This file only adds the interface. It imports your scripts, reuses the models
-they already trained (knn_5, logistic_model, decision_tree, random_forest,
-gradient_boosting + their scalers) and calls your run_model() functions for the
-evaluation numbers, exactly like positions.py does.
-
-Your scripts call plt.show() when imported; matplotlib is switched to the
-non-interactive "Agg" backend here so no extra chart windows open.
-
-Needs:  pip install pandas numpy scikit-learn matplotlib
-        (tkinter ships with Python; on Fedora: sudo dnf install python3-tkinter)
-"""
-
 import importlib
 import queue
 import sys
@@ -41,9 +20,11 @@ from sklearn.metrics import (  # noqa: E402
     classification_report,
     confusion_matrix,
     f1_score,
+    log_loss,
     precision_score,
     recall_score,
 )
+from sklearn.model_selection import train_test_split  # noqa: E402
 
 warnings.filterwarnings("ignore", message=".*non-interactive.*")
 
@@ -71,6 +52,10 @@ POSITION_NAMES = {
 }
 
 
+def fmt_value(value) -> str:
+    return "None" if value is None else str(value)
+
+
 def position_name(label) -> str:
     text = str(label).strip()
     try:
@@ -80,16 +65,21 @@ def position_name(label) -> str:
     return POSITION_NAMES.get(text, text)
 
 
+import positions  # noqa: E402  (data exploration + comparison script)
+
+
 class ModelHub:
     """Collects the trained models and results from your existing scripts."""
 
     # display name -> (module, fitted model variable, scaler variable or None)
+    # every model is now a Pipeline (imputer [+ scaler] + classifier), so no separate scaler
     SOURCES = {
-        "KNN": ("knn", "knn_5", "scaler"),
-        "Logistic Regression": ("Logistic", "logistic_model", "scaler"),
+        "KNN": ("knn", "knn_model", None),                  # Pipeline(imputer + scaler + KNN)
+        "Logistic Regression": ("Logistic", "logistic_model", None),
         "Decision Tree": ("tree", "decision_tree", None),
         "Random Forest": ("random_forest", "random_forest", None),
         "Gradient Boosting": ("gradient_boost", "gradient_boosting", None),
+        "Naive Bayes": ("naive_bayes", "model", None),  # Pipeline(scaler + GaussianNB)
     }
 
     def __init__(self):
@@ -104,7 +94,7 @@ class ModelHub:
             scaler = getattr(module, scaler_attr) if scaler_attr else None
             self.models[name] = (model, scaler)
 
-            y_test, y_pred = module.run_model()
+            y_test, y_pred, y_proba = module.run_model()
             y_true = [str(v) for v in y_test]
             y_hat = [str(v) for v in y_pred]
             classes = [str(c) for c in model.classes_]
@@ -116,6 +106,8 @@ class ModelHub:
                 "precision": pct(precision_score(y_true, y_hat, average="weighted", zero_division=0)),
                 "recall": pct(recall_score(y_true, y_hat, average="weighted", zero_division=0)),
                 "f1": pct(f1_score(y_true, y_hat, average="weighted", zero_division=0)),
+                "log_loss": round(float(log_loss(y_test, y_proba, labels=list(model.classes_))), 4),
+                "settings": module.settings_text,
                 "classes": [position_name(c) for c in classes],
                 "cm": confusion_matrix(y_true, y_hat, labels=classes).tolist(),
                 "per_class": [
@@ -132,14 +124,30 @@ class ModelHub:
 
         plt.close("all")  # drop the figures your scripts built on import
 
+        # ---- hyperparameter experiments (run inside knn.py, tree.py, random_forest.py) ----
+        self.tuning = {}
+        for name in ("KNN", "Decision Tree", "Random Forest"):
+            mod = modules[name]
+            self.tuning[name] = {
+                "label": mod.tuning_label,
+                "rows": mod.tuning_rows,
+                "best": mod.best_value,
+                "justification": mod.tuning_text,
+            }
+
+        # ---- data-quality report + preprocessing decisions (positions.py) ----
+        self.quality = positions.data_quality_report(positions.load_raw())
+        self.steps = positions.PREPROCESSING_STEPS
+
         ref = modules["KNN"]  # dataset info is identical in every script
         self.features = list(ref.X.columns)
         self.medians = [float(v) for v in ref.X.median()]
-        # "typical player" of each position: median of every stat in that class
-        by_class = ref.df.groupby("class")[self.features].median()
-        self.profiles = {
-            position_name(code): [float(v) for v in row]
-            for code, row in by_class.iterrows()
+        # Examples for the Predict page: REAL players that were held out of
+        # training. (Median "textbook" players made every model 99-100% sure.)
+        held_out = self._held_out_players(ref)
+        self.examples = {
+            position_name(code): group[self.features].reset_index(drop=True)
+            for code, group in held_out.groupby("class")
         }
         self.n_players = len(ref.df)
         self.n_train = len(ref.y_train)
@@ -148,11 +156,32 @@ class ModelHub:
         self.class_counts = [(position_name(k), int(v)) for k, v in counts.items()]
 
         self.model_names = list(self.models.keys())
-        self.best = max(self.metrics, key=lambda n: self.metrics[n]["accuracy"])
+        self.best = max(self.metrics, key=lambda n: (self.metrics[n]["accuracy"],
+                                                      -self.metrics[n]["log_loss"]))
+
+    @staticmethod
+    def _held_out_players(ref):
+        """Dataset rows that were NOT used to train the models (the test split)."""
+        try:
+            held = ref.df.loc[ref.y_test.index]
+            if len(held) == len(ref.y_test) and (held["class"].values == ref.y_test.values).all():
+                return held
+        except (AttributeError, KeyError, TypeError):
+            pass
+        # fallback: rebuild the same 80/20 stratified split the scripts use
+        _, held = train_test_split(
+            ref.df, test_size=0.2, random_state=42, stratify=ref.df["class"]
+        )
+        return held
 
     def predict(self, model_name, values):
         model, scaler = self.models[model_name]
         sample = pd.DataFrame([values], columns=self.features)
+        # a model fitted on a DataFrame remembers its own column names/order
+        # (e.g. the Naive Bayes pipeline) - give it exactly those columns
+        names = getattr(model, "feature_names_in_", None)
+        if scaler is None and names is not None and set(names) <= set(self.features):
+            sample = sample[list(names)]
         if scaler is not None:
             sample = scaler.transform(sample)
         label = position_name(model.predict(sample)[0])
@@ -264,6 +293,14 @@ class NavIcon(tk.Canvas):
             for x1, y1, x2, y2 in ((16, 4, 16, 10), (16, 22, 16, 28),
                                    (4, 16, 10, 16), (22, 16, 28, 16)):
                 self.create_line(x1, y1, x2, y2, fill=color, width=1.6)
+        elif self.kind == "explore":
+            self.create_oval(7, 7, 20, 20, outline=color, width=1.8)
+            self.create_line(18, 18, 25, 25, fill=color, width=2.4, capstyle="round")
+        elif self.kind == "tuning":
+            knob_fill = bg if not active else ACCENT_DARK
+            for y, x in ((9, 12), (16, 21), (23, 14)):
+                self.create_line(6, y, 26, y, fill=color, width=1.6)
+                self.create_oval(x - 3, y - 3, x + 3, y + 3, outline=color, fill=knob_fill, width=1.6)
         else:
             for x, top in ((9, 17), (16, 9), (23, 13)):
                 self.create_line(x, 24, x, top, fill=color, width=3, capstyle="round")
@@ -399,6 +436,65 @@ class BarChart(tk.Canvas):
                 round_rect(self, left, y - 6, left + max(track_w * frac, 12), y + 6, 6,
                            fill=color, outline=color)
             self.create_text(w, y, text=text, anchor="e", fill=MUTED, font=self.font)
+
+
+class LineChart(tk.Canvas):
+    """Mean accuracy (%) against a hyperparameter; the selected value is highlighted."""
+
+    def __init__(self, parent, labels, values, best_index, x_title="", y_title="Mean accuracy (%)",
+                 height=270, bg=None):
+        super().__init__(parent, height=height, bg=bg or parent.cget("bg"), highlightthickness=0)
+        self.labels, self.values, self.best_index = labels, values, best_index
+        self.x_title, self.y_title = x_title, y_title
+        self.font = tkfont.Font(family=FONT_FAMILY, size=9)
+        self.bind("<Configure>", lambda _e: self._redraw())
+
+    def _redraw(self):
+        self.delete("all")
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 120 or not self.values:
+            return
+        left, right, top, bottom = 58, 20, 26, 54
+        plot_w, plot_h = w - left - right, h - top - bottom
+        lo, hi = min(self.values), max(self.values)
+        pad = max((hi - lo) * 0.12, 0.5)
+        lo, hi = lo - pad, hi + pad
+
+        def y_of(v):
+            return top + plot_h * (1 - (v - lo) / (hi - lo))
+
+        n = len(self.values)
+
+        def x_of(i):
+            return left + (plot_w * i / (n - 1) if n > 1 else plot_w / 2)
+
+        for k in range(5):                                   # grid + y ticks
+            v = lo + (hi - lo) * k / 4
+            y = y_of(v)
+            self.create_line(left, y, w - right, y, fill=BORDER)
+            self.create_text(left - 8, y, text=f"{v:.1f}", anchor="e", fill=MUTED, font=self.font)
+
+        step = max(1, int(np.ceil(n / max(plot_w // 30, 1))))   # x ticks that fit
+        for i, text in enumerate(self.labels):
+            if i % step == 0 or i == self.best_index:
+                self.create_text(x_of(i), h - bottom + 14, text=text, fill=MUTED, font=self.font)
+
+        pts = [c for i, v in enumerate(self.values) for c in (x_of(i), y_of(v))]
+        if n > 1:
+            self.create_line(*pts, fill=ACCENT, width=2, joinstyle="round")
+        for i, v in enumerate(self.values):
+            if i != self.best_index:
+                self.create_oval(x_of(i) - 3, y_of(v) - 3, x_of(i) + 3, y_of(v) + 3,
+                                 fill=ACCENT, outline=ACCENT)
+        bx, by = x_of(self.best_index), y_of(self.values[self.best_index])
+        self.create_line(bx, top, bx, h - bottom, fill=ACCENT, dash=(3, 3))
+        self.create_oval(bx - 7, by - 7, bx + 7, by + 7, fill=TEXT, outline=ACCENT, width=3)
+        tx = min(max(bx, left + 70), w - right - 70)
+        self.create_text(tx, top - 10, text=f"selected: {self.labels[self.best_index]}  ->  "
+                         f"{self.values[self.best_index]:.2f}%", fill=ACCENT,
+                         font=tkfont.Font(family=FONT_FAMILY, size=9, weight="bold"))
+        self.create_text((left + w - right) / 2, h - 12, text=self.x_title, fill=MUTED, font=self.font)
+        self.create_text(14, top + plot_h / 2, text=self.y_title, fill=MUTED, font=self.font, angle=90)
 
 
 class ScrollFrame(tk.Frame):
@@ -538,7 +634,7 @@ class PredictView(ScrollFrame):
 
         AccentButton(body, "PREDICT POSITION", self.predict).pack(fill="x", pady=(14, 8))
 
-        label(body, "FILL WITH A TYPICAL", 8, MUTED, "bold").pack(anchor="w", pady=(6, 6))
+        label(body, "FILL WITH A REAL PLAYER (HELD-OUT TEST SET)", 8, MUTED, "bold").pack(anchor="w", pady=(6, 6))
         row = tk.Frame(body, bg=BG)
         row.pack(fill="x")
         for position in ("Attacker", "Midfielder", "Defender", "Goalkeeper"):
@@ -558,15 +654,21 @@ class PredictView(ScrollFrame):
         self.result = tk.Frame(body, bg=BG)
         self.result.pack(fill="x", pady=(8, 0))
 
+    def _say(self, text="", error=True):
+        self.status.configure(text=text, fg=ERROR if error else MUTED)
+
     def fill_position(self, position):
-        """Fill the form with the median stats of that position in the dataset."""
-        values = self.hub.profiles.get(position)
-        if not values:
-            self.status.configure(text=f"No {position} players found in the dataset.")
+        """Fill the form with a random REAL player of that position that was
+        held out of training, so the confidence shown is realistic."""
+        pool = self.hub.examples.get(position)
+        if pool is None or pool.empty:
+            self._say(f"No {position} players found in the test set.")
             return
-        for feature, value in zip(self.hub.features, values):
-            self.entries[feature].set(f"{round(value, 2):g}")
-        self.status.configure(text="")
+        row = pool.sample(1).iloc[0]
+        for feature in self.hub.features:
+            self.entries[feature].set(f"{round(float(row[feature]), 2):g}")
+        self._say(f"Loaded a random real {position} from the test set "
+                  f"(click again for another player).", error=False)
 
     def clear(self):
         for entry in self.entries.values():
@@ -575,7 +677,7 @@ class PredictView(ScrollFrame):
             entry.entry.insert(0, entry.placeholder)
             entry.entry.configure(fg=MUTED)
             entry.placeholder_on = True
-        self.status.configure(text="")
+        self._say("")
         for w in self.result.winfo_children():
             w.destroy()
 
@@ -584,22 +686,22 @@ class PredictView(ScrollFrame):
         for feature in self.hub.features:
             raw = self.entries[feature].get()
             if not raw:
-                self.status.configure(text=f"Enter a value for {pretty(feature)}.")
+                self._say(f"Enter a value for {pretty(feature)}.")
                 self.entries[feature].focus()
                 return
             try:
                 number = float(raw.replace(",", "."))
             except ValueError:
-                self.status.configure(text=f"{pretty(feature)} must be a number.")
+                self._say(f"{pretty(feature)} must be a number.")
                 self.entries[feature].focus()
                 return
             if not np.isfinite(number):
-                self.status.configure(text=f"{pretty(feature)} must be a finite number.")
+                self._say(f"{pretty(feature)} must be a finite number.")
                 self.entries[feature].focus()
                 return
             values.append(number)
 
-        self.status.configure(text="")
+        self._say("")
         model = self.model_var.get()
         prediction, confidence, ranking = self.hub.predict(model, values)
 
@@ -623,7 +725,8 @@ class EvaluationView(ScrollFrame):
         self.body = tk.Frame(self.inner, bg=BG)
         self.body.pack(fill="both", expand=True, padx=32, pady=28)
         page_header(self.body, "Model Evaluation",
-                    "Test-set results of every model (20% hold-out, stratified).")
+                    "Test-set results of every model (20% stratified hold-out). "
+                    "KNN, Decision Tree and Random Forest use the CV-selected hyperparameters.")
 
         section_title(self.body, "Comparison")
         self.table_holder = tk.Frame(self.body, bg=BG)
@@ -651,7 +754,7 @@ class EvaluationView(ScrollFrame):
             w.destroy()
         card = panel(self.table_holder)
         card.pack(fill="x")
-        cols = ["Model", "Accuracy", "Precision", "Recall", "F1-Score"]
+        cols = ["Model", "Accuracy", "Precision", "Recall", "F1-Score", "Log Loss"]
         for c in range(len(cols)):
             card.columnconfigure(c, weight=3 if c == 0 else 2)
         for c, title in enumerate(cols):
@@ -666,7 +769,7 @@ class EvaluationView(ScrollFrame):
             cells = [
                 name + ("   ★" if name == self.hub.best else ""),
                 f"{m['accuracy']:.2f}%", f"{m['precision']:.2f}%",
-                f"{m['recall']:.2f}%", f"{m['f1']:.2f}%",
+                f"{m['recall']:.2f}%", f"{m['f1']:.2f}%", f"{m['log_loss']:.4f}",
             ]
             for c, text in enumerate(cells):
                 lbl = label(card, text, 10, ACCENT if (c == 1 and is_sel) else TEXT,
@@ -675,28 +778,31 @@ class EvaluationView(ScrollFrame):
                 lbl.grid(row=r, column=c, sticky="nsew", ipady=7, padx=0)
                 lbl.configure(padx=14)
                 lbl.bind("<Button-1>", lambda _e, n=name: self._select(n))
-        tk.Frame(card, bg=CARD, height=4).grid(row=len(ranked) + 1, column=0, columnspan=5)
+        tk.Frame(card, bg=CARD, height=4).grid(row=len(ranked) + 1, column=0, columnspan=len(cols))
 
     def _render_detail(self, name):
         for w in self.detail.winfo_children():
             w.destroy()
         m = self.hub.metrics[name]
 
+        label(self.detail, f"Settings: {m['settings']}", 9, MUTED).pack(anchor="w", pady=(0, 8))
         cards = tk.Frame(self.detail, bg=BG)
         cards.pack(fill="x")
-        cards.columnconfigure((0, 1, 2, 3), weight=1, uniform="metric")
-        for i, (title, key) in enumerate(
-            [("ACCURACY", "accuracy"), ("PRECISION", "precision"),
-             ("RECALL", "recall"), ("F1-SCORE", "f1")]
-        ):
+        cards.columnconfigure((0, 1, 2, 3, 4), weight=1, uniform="metric")
+        metric_cards = [("ACCURACY", "accuracy"), ("PRECISION", "precision"),
+                        ("RECALL", "recall"), ("F1-SCORE", "f1"), ("LOG LOSS", "log_loss")]
+        for i, (title, key) in enumerate(metric_cards):
             card = panel(cards)
             card.grid(row=0, column=i, sticky="nsew",
-                      padx=(0 if i == 0 else 6, 0 if i == 3 else 6))
+                      padx=(0 if i == 0 else 4, 0 if i == 4 else 4))
             inner = tk.Frame(card, bg=CARD)
-            inner.pack(fill="both", expand=True, padx=14, pady=12)
+            inner.pack(fill="both", expand=True, padx=12, pady=12)
             label(inner, title, 8, MUTED, "bold", bg=CARD).pack(anchor="w")
-            label(inner, f"{m[key]:.2f}%", 18, ACCENT if key == "accuracy" else TEXT,
+            text = f"{m[key]:.4f}" if key == "log_loss" else f"{m[key]:.2f}%"
+            label(inner, text, 16, ACCENT if key == "accuracy" else TEXT,
                   "bold", bg=CARD).pack(anchor="w", pady=(4, 0))
+            if key == "log_loss":
+                label(inner, "lower is better", 8, MUTED, bg=CARD).pack(anchor="w")
 
         section_title(self.detail, f"Confusion matrix · {name}")
         cm_panel = panel(self.detail)
@@ -738,6 +844,138 @@ class EvaluationView(ScrollFrame):
         tk.Frame(pc, bg=CARD, height=6).grid(row=len(m["per_class"]) + 1, column=0, columnspan=5)
 
 
+class ExplorationView(ScrollFrame):
+    """Dataset exploration, data-quality issues, preprocessing, class balance."""
+
+    def __init__(self, parent, hub):
+        super().__init__(parent)
+        q = hub.quality
+        body = tk.Frame(self.inner, bg=BG)
+        body.pack(fill="both", expand=True, padx=32, pady=28)
+        page_header(body, "Data Exploration",
+                    "Data-quality checks, target class distribution and the preprocessing applied.")
+
+        grid = tk.Frame(body, bg=BG)
+        grid.pack(fill="x")
+        grid.columnconfigure((0, 1, 2, 3), weight=1, uniform="stat")
+        stats = [
+            ("ROWS", f"{q['n_rows']:,}", f"{q['n_columns']} columns"),
+            ("MISSING VALUES", str(q["n_missing"]), "in the raw file"),
+            ("DUPLICATE ROWS", str(q["n_duplicates"]), "exact duplicates"),
+            ("INVALID ZEROS", str(q["n_zero_pass"]), "Pass Success Rate = 0"),
+        ]
+        for i, (title, value, sub) in enumerate(stats):
+            card = panel(grid)
+            card.grid(row=0, column=i, sticky="nsew",
+                      padx=(0 if i == 0 else 6, 0 if i == 3 else 6))
+            inner = tk.Frame(card, bg=CARD)
+            inner.pack(fill="both", expand=True, padx=14, pady=12)
+            label(inner, title, 8, MUTED, "bold", bg=CARD).pack(anchor="w")
+            label(inner, value, 19, TEXT, "bold", bg=CARD).pack(anchor="w", pady=(4, 2))
+            label(inner, sub, 9, MUTED, bg=CARD).pack(anchor="w")
+
+        section_title(body, "Target class distribution")
+        dist = panel(body)
+        dist.pack(fill="x")
+        total = sum(c for _, c in hub.class_counts)
+        top = max(c for _, c in hub.class_counts)
+        BarChart(dist, [(n, c, f"{c:,}  ({c / total * 100:.1f}%)") for n, c in hub.class_counts],
+                 max_value=top, bg=CARD).pack(fill="x", padx=16, pady=14)
+        smallest = min(hub.class_counts, key=lambda r: r[1])
+        label(body, f"Largest / smallest class = {top / smallest[1]:.2f}x. {smallest[0]} is the "
+              "rarest position, so the split and every CV fold are stratified.",
+              9, MUTED, wraplength=640, justify="left").pack(anchor="w", pady=(6, 0))
+
+        section_title(body, "Data-quality issues and what was done")
+        checks = panel(body)
+        checks.pack(fill="x")
+        for k, (check, found, action) in enumerate(q["checks"]):
+            block = tk.Frame(checks, bg=CARD)
+            block.pack(fill="x", padx=16, pady=(12 if k == 0 else 8, 4))
+            label(block, check, 10, ACCENT, "bold", bg=CARD).pack(anchor="w")
+            label(block, found, 10, TEXT, bg=CARD, wraplength=600, justify="left").pack(anchor="w", pady=(2, 0))
+            label(block, "Action: " + action, 9, MUTED, bg=CARD, wraplength=600,
+                  justify="left").pack(anchor="w", pady=(2, 0))
+            if k < len(q["checks"]) - 1:
+                tk.Frame(checks, bg=BORDER, height=1).pack(fill="x", padx=16, pady=(8, 0))
+        tk.Frame(checks, bg=CARD, height=8).pack()
+
+        section_title(body, "Preprocessing decisions")
+        steps = panel(body)
+        steps.pack(fill="x")
+        for k, (title, text) in enumerate(hub.steps):
+            block = tk.Frame(steps, bg=CARD)
+            block.pack(fill="x", padx=16, pady=(12 if k == 0 else 6, 4))
+            label(block, title, 10, TEXT, "bold", bg=CARD).pack(anchor="w")
+            label(block, text, 9, MUTED, bg=CARD, wraplength=600, justify="left").pack(anchor="w", pady=(2, 0))
+        tk.Frame(steps, bg=CARD, height=8).pack()
+
+
+class TuningView(ScrollFrame):
+    """5-fold CV experiments: table, chart, selected value and justification."""
+
+    ORDER = ("KNN", "Decision Tree", "Random Forest")
+
+    def __init__(self, parent, hub):
+        super().__init__(parent)
+        body = tk.Frame(self.inner, bg=BG)
+        body.pack(fill="both", expand=True, padx=32, pady=28)
+        page_header(body, "Hyperparameter Tuning",
+                    "5-fold stratified cross-validation on the training set, scored by accuracy. "
+                    "The test set is not used here.")
+        for name in self.ORDER:
+            self._experiment(body, name, hub.tuning[name])
+
+    def _experiment(self, body, name, t):
+        rows, lab = t["rows"], t["label"]
+        values = [r["mean_accuracy"] for r in rows]
+        labels = [fmt_value(r["value"]) for r in rows]
+        best_i = next(i for i, r in enumerate(rows) if r["value"] == t["best"])
+
+        section_title(body, f"{name}  -  {lab}")
+        card = panel(body)
+        card.pack(fill="x")
+        head = tk.Frame(card, bg=CARD)
+        head.pack(fill="x", padx=16, pady=(14, 0))
+        label(head, "SELECTED VALUE", 8, MUTED, "bold", bg=CARD).pack(anchor="w")
+        label(head, f"{lab} = {fmt_value(t['best'])}", 19, ACCENT, "bold", bg=CARD).pack(
+            side="left", pady=(4, 0))
+        label(head, f"   {values[best_i]:.2f}% mean CV accuracy", 10, MUTED, bg=CARD).pack(
+            side="left", pady=(10, 0))
+
+        LineChart(card, labels, values, best_i, x_title=lab, bg=CARD).pack(
+            fill="x", padx=12, pady=(10, 4))
+
+        label(card, "Why this value", 9, TEXT, "bold", bg=CARD).pack(anchor="w", padx=16, pady=(6, 2))
+        label(card, t["justification"], 9, MUTED, bg=CARD, wraplength=600,
+              justify="left").pack(anchor="w", padx=16)
+
+        label(card, "Tested values", 9, TEXT, "bold", bg=CARD).pack(anchor="w", padx=16, pady=(14, 4))
+        grid = tk.Frame(card, bg=CARD)
+        grid.pack(fill="x", padx=16, pady=(0, 14))
+        per_block = -(-len(rows) // 3)                     # ceil: three side-by-side blocks
+        for b in range(3):
+            chunk = list(range(b * per_block, min((b + 1) * per_block, len(rows))))
+            if not chunk:
+                continue
+            block = tk.Frame(grid, bg=CARD)
+            block.grid(row=0, column=b, sticky="nsew", padx=(0, 10))
+            grid.columnconfigure(b, weight=1, uniform="tblock")
+            for c, title in enumerate([lab, "Mean acc.", "Std"]):
+                label(block, title, 8, MUTED, "bold", bg=CARD, anchor="w" if c == 0 else "e").grid(
+                    row=0, column=c, sticky="ew", padx=6, pady=(0, 4))
+                block.columnconfigure(c, weight=1)
+            for r, i in enumerate(chunk, start=1):
+                is_best = i == best_i
+                bg = mix(CARD, ACCENT, 0.18) if is_best else CARD
+                fg = ACCENT if is_best else TEXT
+                weight = "bold" if is_best else "normal"
+                for c, text in enumerate([labels[i], f"{rows[i]['mean_accuracy']:.2f}%",
+                                          f"{rows[i]['std_accuracy']:.2f}"]):
+                    label(block, text, 9, fg, weight, bg=bg, anchor="w" if c == 0 else "e").grid(
+                        row=r, column=c, sticky="ew", ipady=2)
+
+
 # ======================================================================
 # 4. APP SHELL
 # ======================================================================
@@ -749,7 +987,7 @@ class App(tk.Tk):
         FONT_FAMILY = pick_font(self)
 
         self.title("Out of Position - Player Classification System")
-        self.geometry("1080x780")
+        self.geometry("1120x800")
         self.minsize(900, 640)
         self.configure(bg=BG)
         self._setup_styles()
@@ -775,6 +1013,8 @@ class App(tk.Tk):
         self.nav_items = {}
         for key, kind, text in (
             ("dashboard", "dashboard", "Dashboard"),
+            ("exploration", "explore", "Data Exploration"),
+            ("tuning", "tuning", "Hyperparameter Tuning"),
             ("predict", "predict", "Position Prediction"),
             ("evaluation", "evaluation", "Model Evaluation"),
         ):
@@ -785,7 +1025,7 @@ class App(tk.Tk):
         # ---- content -------------------------------------------------
         self.content = tk.Frame(self, bg=BG)
         self.content.pack(side="left", fill="both", expand=True)
-        self.loading = label(self.content, "Loading dataset and training models…", 12, MUTED)
+        self.loading = label(self.content, "Loading data, tuning and training models (about 30 s)…", 12, MUTED)
         self.loading.place(relx=0.5, rely=0.5, anchor="center")
 
         self.pages = {}
@@ -840,8 +1080,8 @@ class App(tk.Tk):
             messagebox.showerror(
                 "Could not load your models",
                 f"{payload}\n\nMake sure knn.py, Logistic.py, tree.py, random_forest.py, "
-                f"gradient_boost.py and the 'dataset' file are in the same folder as "
-                f"out_of_position.py:\n{BASE_DIR}",
+                f"gradient_boost.py, naive_bayes.py, positions.py and the 'dataset' file are in "
+                f"the same folder as gui.py:\n{BASE_DIR}",
             )
             self.destroy()
             return
@@ -850,6 +1090,8 @@ class App(tk.Tk):
         self.loading.destroy()
         self.pages = {
             "dashboard": DashboardView(self.content, self.hub),
+            "exploration": ExplorationView(self.content, self.hub),
+            "tuning": TuningView(self.content, self.hub),
             "predict": PredictView(self.content, self.hub),
             "evaluation": EvaluationView(self.content, self.hub),
         }
