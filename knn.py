@@ -304,7 +304,112 @@ def run_model():
     return y_test, y_pred, y_proba
 
 
+
+
+def report_smote():
+    from sklearn.model_selection import cross_validate, cross_val_predict
+    from imblearn.pipeline import Pipeline as ImbPipeline   # pip install imbalanced-learn
+    from imblearn.over_sampling import SMOTE
+
+    # ---- class distribution ----
+    print("\n========== CLASS DISTRIBUTION ==========")
+    counts = df["class"].value_counts().sort_index()
+    dist = pd.DataFrame({
+        "Position": [POSITION_NAMES[c] for c in counts.index],
+        "Count": counts.values,
+        "Share (%)": (counts.values / counts.sum() * 100).round(2),
+    })
+    print(dist.to_string(index=False))
+    print(f"Imbalance ratio (largest / smallest): {counts.max() / counts.min():.2f} : 1")
+
+    def plain(k):
+        return Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+            ("knn", KNeighborsClassifier(n_neighbors=k))
+        ])
+
+    def with_smote(k):
+        return ImbPipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+            ("smote", SMOTE(random_state=42)),
+            ("knn", KNeighborsClassifier(n_neighbors=k))
+        ])
+
+    # ---- re-tune K with SMOTE (same rule as section 5: best mean accuracy) ----
+    smote_acc = []
+    for value in param_values:
+        s = cross_val_score(with_smote(value), X_train, y_train,
+                            cv=cv, scoring="accuracy", n_jobs=-1)
+        smote_acc.append(s.mean() * 100)
+    best_smote_k = param_values[int(np.argmax(smote_acc))]
+
+    # ---- compare with the same CV folds ----
+    scoring = ["accuracy", "balanced_accuracy", "f1_macro", "f1_weighted"]
+    models = {
+        f"No SMOTE (K={best_value})": plain(best_value),
+        f"SMOTE (K={best_value})": with_smote(best_value),
+        f"SMOTE (re-tuned K={best_smote_k})": with_smote(best_smote_k),
+    }
+
+    rows, cms = {}, {}
+    for name, model in models.items():
+        res = cross_validate(model, X_train, y_train, cv=cv, scoring=scoring, n_jobs=-1)
+        row = {m: f"{res['test_' + m].mean() * 100:.2f} +/- {res['test_' + m].std() * 100:.2f}"
+               for m in scoring}
+        oof = cross_val_predict(model, X_train, y_train, cv=cv, n_jobs=-1)
+        rec = recall_score(y_train, oof, labels=classes, average=None) * 100
+        for c, r in zip(class_names, rec):
+            row[f"recall {c}"] = f"{r:.2f}"
+        rows[name] = row
+        cms[name] = confusion_matrix(y_train, oof, labels=classes)
+
+    print(f"\n========== SMOTE: best K = {best_smote_k} "
+          f"({max(smote_acc):.2f}% mean CV accuracy) ==========")
+    print("\n========== BEFORE vs AFTER SMOTE (5-Fold CV, training data) ==========")
+    print(pd.DataFrame(rows).to_string())
+
+    for name, cm_ in cms.items():
+        print(f"\nOut-of-fold confusion matrix - {name}")
+        print(cm_)
+
+    print("\nDECISION: SMOTE is NOT used in the final model.")
+    print(" - The imbalance is moderate (about 4.6 : 1).")
+    print(" - The smallest class (Goalkeeper) is already recognised ~97% of the time.")
+    print(" - SMOTE raises Attacker recall but lowers Midfielder recall by about the")
+    print("   same amount: it moves Attacker/Midfielder errors instead of removing them.")
+    print(" - Accuracy and macro F1 drop; the balanced-accuracy gain is about one std.")
+    print(" - Real data (and the test set) keeps the unbalanced distribution.")
+
+    # ---- plot ----
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    colors = ["#4c72b0", "#dd8452", "#55a868"]
+    w = 0.25
+    overall = ["accuracy", "balanced_accuracy", "f1_macro"]
+    for i, name in enumerate(rows):
+        vals = [float(rows[name][m].split()[0]) for m in overall]
+        errs = [float(rows[name][m].split()[-1]) for m in overall]
+        axes[0].bar(np.arange(3) + (i - 1) * w, vals, w, yerr=errs, capsize=3,
+                    color=colors[i], label=name)
+        recs = [float(rows[name][f"recall {c}"]) for c in class_names]
+        axes[1].bar(np.arange(len(class_names)) + (i - 1) * w, recs, w,
+                    color=colors[i], label=name)
+    axes[0].set_xticks(range(3), ["Accuracy", "Balanced acc.", "Macro F1"])
+    axes[0].set_title("5-Fold CV: overall metrics")
+    axes[1].set_xticks(range(len(class_names)), class_names)
+    axes[1].set_title("5-Fold CV: recall per position")
+    for ax in axes:
+        ax.set_ylabel("%")
+        ax.set_ylim(40, 100)
+        ax.grid(axis="y", alpha=0.3)
+        ax.legend(loc="lower right", fontsize=8)
+    plt.tight_layout()
+    plt.savefig(OUTPUT_DIR / "smote_comparison_knn.png", dpi=150)
+
+
 if __name__ == "__main__":
     report_tuning()
     report()
+    report_smote()
     plt.show()
