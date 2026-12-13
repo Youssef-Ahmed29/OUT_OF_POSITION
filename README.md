@@ -4,6 +4,24 @@ A desktop app that predicts a football player's position (Defender, Attacker,
 Goalkeeper or Midfielder) from per-match statistics, and explains how the six
 models behind it were built and evaluated.
 
+![Position Prediction page](docs/screenshots/prediction.png)
+
+## Authors
+
+- **Mohamed Sherif**
+- **Youssef Ahmed**
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Splash screen](docs/screenshots/splash.png) | ![Compare all models](docs/screenshots/compare_models.png) |
+| **Splash screen**: trains the models and shows the real progress | **Compare All Models**: all six models on the same player |
+| ![Dashboard](docs/screenshots/dashboard.png) | ![Data Exploration](docs/screenshots/exploration.png) |
+| **Dashboard**: dataset size, model accuracy, players per position | **Data Exploration**: data-quality checks and preprocessing |
+| ![Hyperparameter Tuning](docs/screenshots/tuning.png) | ![Model Evaluation](docs/screenshots/evaluation.png) |
+| **Hyperparameter Tuning**: 5-fold CV curves and the chosen values | **Model Evaluation**: metrics, confusion matrix, per-position results |
+
 ## Run
 
 ```
@@ -68,6 +86,7 @@ ui/
   sidebar.py, splash.py, assets.py, winsys.py (Windows DPI / taskbar icon / dark title bar)
   pages/               one module per page
 tests/                 Predict page and CSV reader tests
+docs/screenshots/      screenshots used in this README
 ```
 
 The GUI trains nothing itself: importing each script trains its model exactly as
