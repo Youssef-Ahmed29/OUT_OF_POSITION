@@ -1,119 +1,101 @@
 # Out of Position – Player Classification System
 
 A desktop app that predicts a football player's position (Defender, Attacker,
-Goalkeeper or Midfielder) from his match statistics. It is only the interface:
-the models themselves come from your existing scripts.
-
-## Folder layout
-
-Everything must be in the **same folder**:
-
-```
-your-project/
-├── out_of_position.py     <- the GUI (run this one)
-├── knn.py
-├── Logistic.py
-├── tree.py
-├── random_forest.py
-├── gradient_boost.py
-├── positions.py           (optional, not used by the GUI)
-└── dataset                (the ARFF-style file with the @DATA line)
-```
-
-## Requirements
-
-- Python 3.9 or newer
-- Packages: `pip install pandas numpy scikit-learn matplotlib`
-- tkinter (the window toolkit). It is included with Python on Windows and
-  macOS. On Linux install it once:
-  - Fedora: `sudo dnf install python3-tkinter`
-  - Ubuntu / Debian: `sudo apt install python3-tk`
+Goalkeeper or Midfielder) from per-match statistics, and explains how the six
+models behind it were built and evaluated.
 
 ## Run
 
 ```
-python out_of_position.py
+pip install -r requirements.txt
+python gui.py
 ```
 
-The first start takes a few seconds ("Loading dataset and training models…")
-because your five scripts are loaded and their models trained.
+It runs from any folder (`python path/to/gui.py`). tkinter ships with Python on
+Windows and macOS; on Linux install `python3-tk` (Ubuntu/Debian) or
+`python3-tkinter` (Fedora).
 
-## How to use it
+Startup trains every model from the scripts (about 15 s). A splash screen shows
+the real progress. If anything is missing (a script or the `dataset` file), the
+splash shows the error and the folder it looked in.
 
-**Position Prediction**
-1. Type the eight player stats: Height, Minutes / Match, Goals / Match,
-   Assists / Match, Yellow Cards / Match, Shots / Match, Pass Success Rate,
-   Aerials Won.
-2. Pick a classification model (Random Forest is selected by default).
-3. Press **PREDICT POSITION**. You get the predicted position, the confidence
-   and the probability of every position.
+Tests (no training needed): `python -m unittest discover tests`
 
-Don't want to type? Under "Fill with a typical", press **Attacker**,
-**Midfielder**, **Defender** or **Goalkeeper**. The form is filled with the
-median stats of that position in your dataset. **Clear** empties the form.
+## Pages
 
-**Dashboard** – number of players, features and positions, the best model,
-a model-accuracy chart and the number of players per position.
+| Page | What it shows |
+|------|---------------|
+| **Position Prediction** (opens first) | Live prediction result with a pitch that highlights the predicted zone, a probability breakdown for all 4 positions, and the 8 statistics as sliders (type an exact value in the box next to each one). Every change re-predicts straight away. **ATT / MID / DEF / GK** load a real held-out player and show the ground truth; **Upload Player CSV** loads a player from a file. **Compare All Models** runs all 6 on the same input. **PREDICT POSITION** or **Enter** predicts on demand; **Clear Data** goes back to a typical (median) player |
+| **Dashboard** | Players, features, positions, best model; test accuracy of every model; players per position |
+| **Data Exploration** | Data-quality checks and what was done about each; class distribution; preprocessing decisions |
+| **Hyperparameter Tuning** | 5-fold CV curves for KNN (K), Decision Tree and Random Forest (max_depth), the selected value and why |
+| **Model Evaluation** | Comparison table (click a row), metrics, confusion matrix and per-position results for each model |
 
-**Model Evaluation** – accuracy, precision, recall and F1-score of all five
-models (same table as `positions.py`). Click a model, or choose it in the
-dropdown, to see its confusion matrix and per-position results.
+Input units (from the dataset header): Height in cm, Minutes / Match in minutes,
+Pass Success Rate in %, all other features per match. Values outside the
+plausible ranges in `positions.VALID_RANGES` are rejected with a message.
 
-## How it works
+### Player CSV
 
-`out_of_position.py` imports `knn`, `Logistic`, `tree`, `random_forest` and
-`gradient_boost` and reuses what they already built:
+The first row is used. Columns can be named as in the dataset (`Minutes/Match`)
+or as on screen (`Minutes`), in any case; commas, semicolons and tabs all work.
+An optional `class` / `position` column (0–3 or a name such as `Defender`) is
+shown as the ground truth.
 
-| Model               | Taken from your script                         |
-|---------------------|------------------------------------------------|
-| KNN (K = 5)         | `knn.knn_5` + `knn.scaler`                     |
-| Logistic Regression | `Logistic.logistic_model` + `Logistic.scaler`  |
-| Decision Tree       | `tree.decision_tree`                           |
-| Random Forest       | `random_forest.random_forest`                  |
-| Gradient Boosting   | `gradient_boost.gradient_boosting`             |
+```
+Height,Minutes,Yellow Cards,Goals,Assists,Shots,Pass Success,Aerials Won,position
+188,85.5,0.12,0.05,0.04,0.6,84.2,2.4,Defender
+```
 
-The evaluation numbers come from each script's `run_model()` function.
-The GUI trains nothing on its own, so if you change a model in one of your
-scripts, the GUI follows automatically.
+## Project layout
 
-Your scripts call `plt.show()` when they are imported. The GUI switches
-matplotlib to the non-interactive `Agg` backend so no extra chart windows
-open. Their `print` output (classification reports, etc.) still appears in the
-terminal at startup; that is normal.
+```
+gui.py                 entry point
+knn.py, Logistic.py, tree.py, random_forest.py,
+gradient_boost.py, naive_bayes.py   one script per model (data cleaning, split, tuning, training)
+positions.py           data exploration, data-quality report, model comparison
+dataset                ARFF-style data file
+out_of_position_icon.png, out_of_position_splash.jpg   branding
+ui/
+  app.py               window, splash, background loading, navigation
+  models.py            ModelHub: reads the trained models and metrics from the scripts
+  theme.py             colours, spacing scale, fonts, DPI scaling
+  animations.py        non-blocking tweens on one shared ~60 fps clock, grouped so a page's animations stop when you leave it
+  widgets.py           cards, inputs, sliders, dropdown, buttons, tables, responsive grid, scrolling page
+  charts.py            bar chart, probability bars, line chart, confusion-matrix heatmap
+  pitch.py             3D-perspective football pitch (FIFA proportions) with the predicted zone glowing
+  player_csv.py        reads a player from a CSV file
+  sidebar.py, splash.py, assets.py, winsys.py (Windows DPI / taskbar icon / dark title bar)
+  pages/               one module per page
+tests/                 Predict page and CSV reader tests
+```
+
+The GUI trains nothing itself: importing each script trains its model exactly as
+the script does, and `ui/models.py` only reads the results. Change a model in its
+script and the GUI follows.
+
+## Results (3,611 players, stratified 80/20 split, random_state = 42)
+
+| Model | Test accuracy |
+|-------|---------------|
+| Gradient Boosting | 84.92 % |
+| KNN (K = 19) | 83.26 % |
+| Logistic Regression | 82.57 % |
+| Random Forest | 82.57 % |
+| Decision Tree (max_depth = 8) | 79.53 % |
+| Naive Bayes | 77.87 % |
+
+Tested with Python 3.14, scikit-learn 1.9.1, pandas 3.1.0, numpy 2.5.4,
+matplotlib 3.11.2 and Pillow 12.3.0. Other library versions can change the last
+decimals.
 
 ## Position codes
 
-The class column of the dataset is shown with names. The mapping comes from
-the header of the dataset file:
+| Code | Position |
+|------|----------|
+| 0 | Defender |
+| 1 | Attacker (called "Forward" in the dataset header) |
+| 2 | Goalkeeper |
+| 3 | Midfielder |
 
-| Code | Position   |
-|------|------------|
-| 0    | Defender   |
-| 1    | Attacker (called "Forward" in the dataset header) |
-| 2    | Goalkeeper |
-| 3    | Midfielder |
-
-It is defined in the `POSITION_NAMES` block near the top of
-`out_of_position.py` if you ever need to change it.
-
-## Results on the full dataset (3,611 players, 80/20 split)
-
-| Model               | Test accuracy |
-|---------------------|---------------|
-| Gradient Boosting   | 84.23 %       |
-| Random Forest       | 83.13 %       |
-| Logistic Regression | 82.30 %       |
-| KNN (K = 5)         | 80.08 %       |
-| Decision Tree       | 77.04 %       |
-
-## Troubleshooting
-
-- **"Could not load your models"** – one of the scripts or the `dataset` file
-  is missing from the folder, or a package is not installed. The message says
-  which one.
-- **`ModuleNotFoundError: No module named 'tkinter'`** – install tkinter (see
-  Requirements).
-- **A prediction asks for a missing/invalid value** – every one of the eight
-  boxes must contain a number; use a dot or a comma for decimals.
-- **Wrong or odd position names** – check `POSITION_NAMES` against the
-  `@DATA` section header of your dataset file.
+The mapping is `POSITION_NAMES` in `ui/models.py`.
