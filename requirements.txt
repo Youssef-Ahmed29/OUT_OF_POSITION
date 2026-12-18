@@ -3,5 +3,5 @@ numpy>=1.24
 scikit-learn>=1.3
 matplotlib>=3.7
 Pillow>=10.0
-# optional: only needed for knn.report_smote() when running knn.py directly
+# optional: only needed for knn.report_smote() when running supervised/knn.py directly
 # imbalanced-learn>=0.11

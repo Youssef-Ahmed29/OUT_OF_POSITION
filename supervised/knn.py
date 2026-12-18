@@ -1,14 +1,9 @@
 import pandas as pd
 import numpy as np
-from pathlib import Path
-from io import StringIO
 
 import matplotlib.pyplot as plt
 
-from sklearn.impute import SimpleImputer
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.model_selection import train_test_split, StratifiedKFold, cross_val_score
+from sklearn.model_selection import cross_val_score
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
@@ -21,115 +16,28 @@ from sklearn.metrics import (
 )
 from sklearn.neighbors import KNeighborsClassifier
 
-POSITION_NAMES = {0: "Defender", 1: "Attacker", 2: "Goalkeeper", 3: "Midfielder"}
+import sys
+from pathlib import Path
+
+# setup.py lives in the project folder (one level up); make it importable
+# also when this file is run directly, e.g. "python supervised/knn.py"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# all data preparation (cleaning, split, imputer, scaler) is done in setup.py
+from setup import POSITION_NAMES, OUTPUT_DIR, X_train, X_test, y, y_train, y_test, cv
 
 
 # ==========================================
-# 1. LOAD DATASET
-# ==========================================
-
-BASE_DIR = Path(__file__).resolve().parent
-file_path = BASE_DIR / "dataset"
-OUTPUT_DIR = BASE_DIR / "outputs"
-OUTPUT_DIR.mkdir(exist_ok=True)
-
-with open(file_path, "r") as file:
-    lines = file.readlines()
-
-data_start = next(
-    i for i, line in enumerate(lines)
-    if line.strip().upper() == "@DATA"
-)
-
-columns = [
-    "Age",
-    "Height",
-    "Matches",
-    "Minutes/Match",
-    "Goals/Match",
-    "Assists/Match",
-    "Yellow Cards/Match",
-    "Red Cards/Match",
-    "Shots/Match",
-    "Pass Success Rate",
-    "Aerials Won",
-    "class"
-]
-
-df = pd.read_csv(
-    StringIO("".join(lines[data_start + 1:])),
-    header=None,
-    names=columns,
-    comment="%",
-    na_values=["?", "", " "]
-)
-
-
-# ==========================================
-# 2. CLEAN DATASET
-# ==========================================
-# (the dataset has no missing values and no duplicates, but the checks are
-#  kept so the script stays safe if the file changes)
-
-df = df.apply(pd.to_numeric, errors="coerce")      # everything must be numeric
-df = df.dropna(subset=["class"])                   # a row without a label is useless
-df = df.drop_duplicates()                          # duplicates could leak into the test set
-df["class"] = df["class"].astype(int)              # class was stored as float (0.0 ... 3.0)
-df = df.reset_index(drop=True)
-
-# Pass Success Rate = 0 only happens for players with 1-2 matches and a few
-# minutes: it means "no data", not "every pass failed" -> treat as missing.
-# The missing values are filled with the median INSIDE each pipeline, so the
-# median is learned from the training data only (no leakage).
-df.loc[df["Pass Success Rate"] == 0, "Pass Success Rate"] = np.nan
-
-
-# ==========================================
-# 3. SEPARATE FEATURES AND TARGET
-# ==========================================
-
-# Age and Matches describe career length (not playing style) and
-# Red Cards/Match is 0 for about two thirds of the players -> removed
-X = df.drop(columns=[
-    "Age",
-    "Matches",
-    "Red Cards/Match",
-    "class"
-])
-
-y = df["class"]
-
-
-# ==========================================
-# 4. SPLIT DATASET
-# ==========================================
-
-X_train, X_test, y_train, y_test = train_test_split(
-    X,
-    y,
-    test_size=0.2,
-    random_state=42,
-    stratify=y
-)
-
-
-# ==========================================
-# 5. HYPERPARAMETER TUNING (K, 5-Fold Cross-Validation, accuracy)
+# 1. HYPERPARAMETER TUNING (K, 5-Fold Cross-Validation, accuracy)
 # ==========================================
 # Only the TRAINING data is used here - the test set stays untouched.
-
-cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 
 param_values = list(range(1, 31))
 
 tuning_rows = []
 
 for value in param_values:
-    candidate = Pipeline([
-        ("imputer", SimpleImputer(strategy="median")),
-        ("scaler", StandardScaler()),
-        ("knn", KNeighborsClassifier(n_neighbors=value))
-    ])
+    candidate = KNeighborsClassifier(n_neighbors=value)
     scores = cross_val_score(
         candidate, X_train, y_train,
         cv=cv, scoring="accuracy", n_jobs=-1
@@ -194,16 +102,10 @@ if gap < best_row["std_accuracy"]:
 
 
 # ==========================================
-# 6. KNN
+# 2. KNN
 # ==========================================
 
-# imputer -> scaler -> KNN, all inside one pipeline
-knn_model = Pipeline([
-    ("imputer", SimpleImputer(strategy="median")),
-    ("scaler", StandardScaler()),
-    ("knn", KNeighborsClassifier(n_neighbors=best_value))
-])
-
+knn_model = KNeighborsClassifier(n_neighbors=best_value)
 knn_model.fit(X_train, y_train)
 
 
@@ -211,7 +113,7 @@ settings_text = f"K = {best_value}"
 
 
 # ==========================================
-# 7. TEST-SET METRICS
+# 3. TEST-SET METRICS
 # ==========================================
 
 y_pred = knn_model.predict(X_test)
@@ -267,7 +169,7 @@ def report_tuning():
 
 
 # ==========================================
-# 8. EVALUATION
+# 4. EVALUATION
 # ==========================================
 
 def report():
@@ -313,7 +215,7 @@ def report_smote():
 
     # ---- class distribution ----
     print("\n========== CLASS DISTRIBUTION ==========")
-    counts = df["class"].value_counts().sort_index()
+    counts = y.value_counts().sort_index()
     dist = pd.DataFrame({
         "Position": [POSITION_NAMES[c] for c in counts.index],
         "Count": counts.values,
@@ -323,16 +225,10 @@ def report_smote():
     print(f"Imbalance ratio (largest / smallest): {counts.max() / counts.min():.2f} : 1")
 
     def plain(k):
-        return Pipeline([
-            ("imputer", SimpleImputer(strategy="median")),
-            ("scaler", StandardScaler()),
-            ("knn", KNeighborsClassifier(n_neighbors=k))
-        ])
+        return KNeighborsClassifier(n_neighbors=k)
 
     def with_smote(k):
         return ImbPipeline([
-            ("imputer", SimpleImputer(strategy="median")),
-            ("scaler", StandardScaler()),
             ("smote", SMOTE(random_state=42)),
             ("knn", KNeighborsClassifier(n_neighbors=k))
         ])

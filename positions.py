@@ -1,11 +1,8 @@
 import pandas as pd
 import numpy as np
-from pathlib import Path
-from io import StringIO
 
 import matplotlib.pyplot as plt
 
-from sklearn.model_selection import StratifiedKFold, cross_val_score
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
@@ -15,59 +12,18 @@ from sklearn.metrics import (
     ConfusionMatrixDisplay
 )
 
-import knn
-import Logistic
-import tree
-import random_forest
-import gradient_boost
+# dataset loading, cleaning, constants and the split live in setup.py
+# (load_raw, clean_dataset, VALID_RANGES are re-exported here for gui.py)
+from setup import (
+    OUTPUT_DIR, POSITION_NAMES, FEATURES, VALID_RANGES, load_raw, clean_dataset
+)
 
-
-BASE_DIR = Path(__file__).resolve().parent
-OUTPUT_DIR = BASE_DIR / "outputs"
-OUTPUT_DIR.mkdir(exist_ok=True)
-
-POSITION_NAMES = {0: "Defender", 1: "Attacker", 2: "Goalkeeper", 3: "Midfielder"}
-
-COLUMNS = [
-    "Age", "Height", "Matches", "Minutes/Match", "Goals/Match",
-    "Assists/Match", "Yellow Cards/Match", "Red Cards/Match",
-    "Shots/Match", "Pass Success Rate", "Aerials Won", "class"
-]
-ALL_FEATURES = COLUMNS[:-1]
-DROPPED_FEATURES = ["Age", "Matches", "Red Cards/Match"]
-FEATURES = [c for c in ALL_FEATURES if c not in DROPPED_FEATURES]
-
-# physically plausible ranges - anything outside would be invalid
-VALID_RANGES = {
-    "Age": (14, 50), "Height": (140, 220), "Matches": (0, 1000),
-    "Minutes/Match": (0, 120), "Goals/Match": (0, 5), "Assists/Match": (0, 5),
-    "Yellow Cards/Match": (0, 2), "Red Cards/Match": (0, 1),
-    "Shots/Match": (0, 15), "Pass Success Rate": (0, 100), "Aerials Won": (0, 20)
-}
+from supervised import knn, Logistic, tree, random_forest, gradient_boost
 
 
 # ==========================================
 # 1. DATASET EXPLORATION AND PREPARATION
 # ==========================================
-
-def load_raw():
-    """Read the dataset exactly as stored (no cleaning at all)."""
-    with open(BASE_DIR / "dataset", "r") as file:
-        lines = file.readlines()
-
-    data_start = next(
-        i for i, line in enumerate(lines)
-        if line.strip().upper() == "@DATA"
-    )
-
-    return pd.read_csv(
-        StringIO("".join(lines[data_start + 1:])),
-        header=None,
-        names=COLUMNS,
-        comment="%",
-        na_values=["?", "", " "]
-    )
-
 
 def data_quality_report(raw):
     """Find the data-quality problems (plain python types, also used by gui.py)."""
@@ -96,13 +52,13 @@ def data_quality_report(raw):
         "missing_by_column": {c: int(v) for c, v in raw.isna().sum().items()},
         "non_numeric": non_numeric,
         "n_duplicates": int(numeric.duplicated().sum()),
-        "n_feature_duplicates": int(numeric.duplicated(subset=ALL_FEATURES).sum()),
+        "n_feature_duplicates": int(numeric.duplicated(subset=FEATURES).sum()),
         "bad_labels": int((~numeric["class"].isin(list(POSITION_NAMES))).sum()),
         "n_out_of_range": int(sum(out_of_range.values())),
         "n_zero_pass": int(len(zero_pass)),
         "zero_pass_max_matches": int(zero_pass["Matches"].max()) if len(zero_pass) else 0,
         "n_few_matches": int((numeric["Matches"] <= 3).sum()),
-        "zero_share": {c: float((numeric[c] == 0).mean()) for c in ALL_FEATURES},
+        "zero_share": {c: float((numeric[c] == 0).mean()) for c in FEATURES},
         "outliers_iqr": outliers,
         "class_counts": {int(k): int(v) for k, v in counts.items() if k in POSITION_NAMES},
     }
@@ -120,8 +76,8 @@ def quality_checks(r):
     return [
         ("Missing values",
          f"{r['n_missing']} missing cells and {r['non_numeric']} non-numeric entries in {n:,} rows.",
-         "Nothing had to be dropped. A median imputer is still the first step of every model "
-         "pipeline, so a blank value can never crash training or prediction."),
+         "Nothing had to be dropped. A median imputer (setup.py) is still applied before every "
+         "model, so a blank value can never crash training or prediction."),
         ("Duplicate rows",
          f"{r['n_duplicates']} exact duplicates and {r['n_feature_duplicates']} rows that repeat "
          "another player's features.",
@@ -139,7 +95,7 @@ def quality_checks(r):
         ("Pass Success Rate = 0",
          f"{r['n_zero_pass']} players have exactly 0 % pass success, and none of them played more "
          f"than {r['zero_pass_max_matches']} matches - it means 'no data', not 'every pass failed'.",
-         "Replaced by missing and median-imputed (fitted on training data only)."),
+         "Replaced by missing and median-imputed (imputer fitted on the training split only)."),
         ("Tiny samples",
          f"{r['n_few_matches']} players have 3 or fewer matches, so their per-match rates are noisy.",
          "Kept. Removing them would also remove real players of the smaller classes, and the "
@@ -147,7 +103,8 @@ def quality_checks(r):
         ("Outliers (IQR rule)",
          "Most flagged: " + ", ".join(f"{c} ({v})" for c, v in top_out) + ".",
          "Kept. They are genuine football values (strikers with many shots, centre-backs with "
-         "many aerial duels). Trees ignore them; KNN and Logistic Regression use StandardScaler."),
+         "many aerial duels). Trees ignore them; StandardScaler (setup.py) keeps them from "
+         "dominating KNN and Logistic Regression."),
         ("Class imbalance",
          "; ".join(f"{POSITION_NAMES[k]} {counts[k]:,} ({counts[k] / n * 100:.1f}%)"
                    for k in sorted(counts)) + ".",
@@ -163,17 +120,17 @@ PREPROCESSING_STEPS = [
     ("2. Invalid values become missing",
      "Pass Success Rate = 0 is not a real measurement, so it is turned into NaN instead of being "
      "fed to the models."),
-    ("3. Median imputation inside the pipeline",
-     "The imputer is the first step of every Pipeline, so inside cross-validation it is fitted on "
-     "the training folds only. The median is used because the features are skewed."),
-    ("4. Feature selection (Age, Matches, Red Cards/Match removed)",
-     "Age and Matches describe career length, not playing style. Red Cards/Match is 0 for about "
-     "two thirds of players and has the lowest importance. The check in this file shows that "
-     "cross-validated accuracy is essentially unchanged without them, so the simpler "
-     "8-feature set is kept."),
-    ("5. Scaling only where it matters",
-     "StandardScaler is used for KNN (distance based), Logistic Regression and Naive Bayes. "
-     "Tree models are scale-invariant, so they get no scaler."),
+    ("3. Median imputation in setup.py",
+     "One median imputer is fitted on the 80% training split only and then applied to both the "
+     "training and the test data, so no test information leaks into it. The median is used "
+     "because the features are skewed."),
+    ("4. All 11 features are kept",
+     "No feature is dropped: every column of the dataset except the class label is given to "
+     "the models."),
+    ("5. Scaling in setup.py",
+     "One StandardScaler, also fitted on the training split only in setup.py, scales the data "
+     "for every model. KNN (distance based), Logistic Regression and Naive Bayes need it; tree "
+     "models are scale-invariant, so it does not change them."),
     ("6. Stratified 80/20 split, then CV on the 80% only",
      "A stratified split (random_state=42) keeps the class proportions equal in train and test. "
      "All hyperparameters are chosen with 5-fold CV on the training part, so the test set is "
@@ -182,16 +139,6 @@ PREPROCESSING_STEPS = [
      "Class imbalance is moderate (rarest class about 10%), so no oversampling is used. "
      "Per-class metrics are reported instead.")
 ]
-
-
-def clean_dataset(raw):
-    """Same cleaning that every model script applies."""
-    df = raw.apply(pd.to_numeric, errors="coerce")
-    df = df.dropna(subset=["class"]).drop_duplicates()
-    df["class"] = df["class"].astype(int)
-    df = df.reset_index(drop=True)
-    df.loc[df["Pass Success Rate"] == 0, "Pass Success Rate"] = np.nan
-    return df
 
 
 def explore_dataset():
@@ -236,17 +183,6 @@ def explore_dataset():
     print(table.to_string(index=False))
     print(f"\nImbalance ratio (largest / smallest): {counts.max() / counts.min():.2f}")
 
-    print("\n========== FEATURE SELECTION CHECK (Random Forest, 5-fold CV on training data) ==========")
-    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-    idx = knn.X_train.index
-    for title, cols in (("all 11 features", ALL_FEATURES),
-                        (f"{len(FEATURES)} selected features", FEATURES)):
-        acc = cross_val_score(
-            random_forest.random_forest, df.loc[idx, cols], knn.y_train,
-            cv=cv, scoring="accuracy", n_jobs=-1
-        )
-        print(f"{title:<24} mean accuracy = {acc.mean() * 100:.2f}% (+/- {acc.std() * 100:.2f})")
-
     # ---- charts ----
     plt.figure(figsize=(7, 4.5))
     bars = plt.bar(names, counts.values, color=["#4c72b0", "#dd8452", "#55a868", "#c44e52"])
@@ -260,26 +196,25 @@ def explore_dataset():
     plt.savefig(OUTPUT_DIR / "class_distribution.png", dpi=150)
 
     fig, axes = plt.subplots(3, 4, figsize=(15, 9))
-    for ax, col in zip(axes.ravel(), ALL_FEATURES):
+    for ax, col in zip(axes.ravel(), FEATURES):
         ax.hist(df[col].dropna(), bins=30, color="#4c72b0")
-        dropped = col in DROPPED_FEATURES
-        ax.set_title(col + ("  (dropped)" if dropped else ""),
-                     color="grey" if dropped else "black")
+        ax.set_title(col)
     axes.ravel()[-1].axis("off")
     fig.suptitle("Feature Distributions")
     fig.tight_layout()
     fig.savefig(OUTPUT_DIR / "feature_distributions.png", dpi=150)
 
-    fig, axes = plt.subplots(2, 4, figsize=(15, 8))
+    fig, axes = plt.subplots(3, 4, figsize=(15, 11))
     for ax, col in zip(axes.ravel(), FEATURES):
         ax.boxplot([df.loc[df["class"] == c, col].dropna() for c in POSITION_NAMES])
         ax.set_xticklabels(list(POSITION_NAMES.values()), rotation=25, fontsize=8)
         ax.set_title(col)
-    fig.suptitle("Selected Features by Position")
+    axes.ravel()[-1].axis("off")
+    fig.suptitle("Features by Position")
     fig.tight_layout()
     fig.savefig(OUTPUT_DIR / "features_by_position.png", dpi=150)
 
-    corr = df[ALL_FEATURES + ["class"]].corr()
+    corr = df[FEATURES + ["class"]].corr()
     plt.figure(figsize=(9, 7.5))
     plt.imshow(corr, cmap="coolwarm", vmin=-1, vmax=1)
     plt.xticks(range(len(corr)), corr.columns, rotation=60, ha="right", fontsize=8)
@@ -296,7 +231,7 @@ def explore_dataset():
 # ==========================================
 # 2. HYPERPARAMETER TUNING SUMMARY
 # ==========================================
-# (the experiments themselves run inside knn.py, tree.py and random_forest.py)
+# (the experiments themselves run inside supervised/knn.py, tree.py and random_forest.py)
 
 tuned_modules = {
     "KNN": knn,

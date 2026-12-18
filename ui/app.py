@@ -136,8 +136,8 @@ class App(tk.Tk):
             message = message[:220] + "…"
         self.splash.fail(
             "Could not load the models",
-            f"{message}\n\nThe model scripts (knn.py, Logistic.py, tree.py, random_forest.py, "
-            f"gradient_boost.py, naive_bayes.py, positions.py) and the 'dataset' file must be in:\n"
+            f"{message}\n\nsetup.py, positions.py, the supervised/ folder (knn.py, Logistic.py, tree.py, "
+            f"random_forest.py, gradient_boost.py, naive_bayes.py) and the 'dataset' file must be in:\n"
             f"{assets.PROJECT_DIR}",
             on_close=self.destroy,
         )

@@ -23,16 +23,17 @@ from ..widgets import (Badge, Button, Card, Dropdown, LinkButton, MetricSlider, 
 
 # input columns, in Tab order (features missing from the dataset are skipped, extra ones go last)
 GROUPS = (
-    ("Physical & time", ("Height", "Minutes/Match", "Yellow Cards/Match")),
+    ("Profile & time", ("Age", "Height", "Matches", "Minutes/Match")),
     ("Attacking", ("Goals/Match", "Assists/Match", "Shots/Match")),
-    ("Passing & duels", ("Pass Success Rate", "Aerials Won")),
+    ("Passing, duels & cards", ("Pass Success Rate", "Aerials Won", "Yellow Cards/Match", "Red Cards/Match")),
 )
-SHORT = {"Height": "Height", "Minutes/Match": "Minutes", "Yellow Cards/Match": "Yellow Cards",
+SHORT = {"Age": "Age", "Height": "Height", "Matches": "Matches", "Minutes/Match": "Minutes",
+         "Yellow Cards/Match": "Yellow Cards", "Red Cards/Match": "Red Cards",
          "Goals/Match": "Goals", "Assists/Match": "Assists", "Shots/Match": "Shots",
          "Pass Success Rate": "Pass Success", "Aerials Won": "Aerials Won"}
 # units from the dataset header (all rates are per-match averages); decimals as stored in the dataset
-UNITS = {"Height": "cm", "Minutes/Match": "min", "Pass Success Rate": "%"}
-DECIMALS = {"Height": 0, "Pass Success Rate": 1}
+UNITS = {"Age": "years", "Height": "cm", "Matches": "games", "Minutes/Match": "min", "Pass Success Rate": "%"}
+DECIMALS = {"Age": 0, "Height": 0, "Matches": 0, "Pass Success Rate": 1}
 SAMPLES = (("ATT", "Attacker"), ("MID", "Midfielder"), ("DEF", "Defender"), ("GK", "Goalkeeper"))
 ORDER = ("Goalkeeper", "Defender", "Midfielder", "Attacker")   # back to front, like the pitch
 LIVE = "predict-live"   # not under the page key: switching pages must not freeze a half-done update

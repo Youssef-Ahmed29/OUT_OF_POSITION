@@ -1,6 +1,6 @@
 """Collects the trained models and their results from the project's own scripts.
 
-Nothing is trained here: importing knn.py, Logistic.py, ... trains each model
+Nothing is trained here: importing supervised/knn.py, Logistic.py, ... trains each model
 exactly as the scripts do. This module only reads what they built.
 """
 from __future__ import annotations
@@ -63,12 +63,12 @@ class ModelHub:
 
     # display name -> (script module, fitted Pipeline variable, status text, share of load time)
     SOURCES = {
-        "KNN": ("knn", "knn_model", "Loading dataset · tuning K for KNN", 6.2),
-        "Logistic Regression": ("Logistic", "logistic_model", "Training Logistic Regression", 0.2),
-        "Decision Tree": ("tree", "decision_tree", "Tuning Decision Tree depth", 0.8),
-        "Random Forest": ("random_forest", "random_forest", "Tuning Random Forest", 6.6),
-        "Gradient Boosting": ("gradient_boost", "gradient_boosting", "Training Gradient Boosting", 1.3),
-        "Naive Bayes": ("naive_bayes", "model", "Training Naive Bayes", 0.2),
+        "KNN": ("supervised.knn", "knn_model", "Loading dataset · tuning K for KNN", 6.2),
+        "Logistic Regression": ("supervised.Logistic", "logistic_model", "Training Logistic Regression", 0.2),
+        "Decision Tree": ("supervised.tree", "decision_tree", "Tuning Decision Tree depth", 0.8),
+        "Random Forest": ("supervised.random_forest", "random_forest", "Tuning Random Forest", 6.6),
+        "Gradient Boosting": ("supervised.gradient_boost", "gradient_boosting", "Training Gradient Boosting", 1.3),
+        "Naive Bayes": ("supervised.naive_bayes", "model", "Training Naive Bayes", 0.2),
     }
     TUNED = ("KNN", "Decision Tree", "Random Forest")
 
@@ -107,7 +107,8 @@ class ModelHub:
         self.quality = positions.data_quality_report(positions.load_raw())
         self.steps = positions.PREPROCESSING_STEPS
 
-        ref = modules["KNN"]  # dataset info is identical in every script
+        import setup as ref  # the shared data preparation used by every script
+        self._data = ref
         self.features = list(ref.X.columns)
         self.medians = [float(v) for v in ref.X.median()]
         self.valid_ranges = {f: positions.VALID_RANGES.get(f) for f in self.features}
@@ -168,7 +169,8 @@ class ModelHub:
     def predict(self, model_name: str, values: list[float]) -> tuple[str, float, list[tuple[str, float]]]:
         """(predicted position, confidence %, [(position, probability %)] best first)."""
         model = self.models[model_name]
-        sample = pd.DataFrame([values], columns=self.features)
+        # raw values -> same imputer + scaler the models were trained with (setup.py)
+        sample = self._data.prepare(pd.DataFrame([values], columns=self.features))
         # a model fitted on a DataFrame remembers its own column order - give it exactly that
         names = getattr(model, "feature_names_in_", None)
         if names is not None and set(names) <= set(self.features):

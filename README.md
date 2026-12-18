@@ -39,19 +39,44 @@ splash shows the error and the folder it looked in.
 
 Tests (no training needed): `python -m unittest discover tests`
 
+The scripts also run on their own from the command line:
+
+```
+python positions.py            # data exploration, tuning summary, model comparison (charts in outputs/)
+python supervised/knn.py       # one model: tuning, test metrics, confusion matrix
+```
+
+## Data preparation (`setup.py`)
+
+All preprocessing happens once, in `setup.py`, and every model uses its result,
+so all six models are trained and tested on exactly the same data:
+
+1. Load the ARFF-style `dataset` file and convert every column to numbers;
+   the class label is cast to int.
+2. Drop rows without a label and duplicate rows.
+3. Pass Success Rate = 0 means "no data" (players with 1–2 matches), so it is set to missing.
+4. Keep **all 11 features** (none are dropped).
+5. One stratified **80/20 train/test split** (`random_state = 42`): 2,888 training and 723 test players.
+6. Fit a **median imputer** and a **StandardScaler** on the training split only,
+   then apply them to the training and the test data.
+
+The model scripts in `supervised/` do no preprocessing: they import the ready
+`X_train` / `X_test` from `setup.py`, tune their hyperparameters with 5-fold
+stratified CV on the training data, train, and evaluate on the test data.
+
 ## Pages
 
 | Page | What it shows |
 |------|---------------|
-| **Position Prediction** (opens first) | Live prediction result with a pitch that highlights the predicted zone, a probability breakdown for all 4 positions, and the 8 statistics as sliders (type an exact value in the box next to each one). Every change re-predicts straight away. **ATT / MID / DEF / GK** load a real held-out player and show the ground truth; **Upload Player CSV** loads a player from a file. **Compare All Models** runs all 6 on the same input. **PREDICT POSITION** or **Enter** predicts on demand; **Clear Data** goes back to a typical (median) player |
+| **Position Prediction** (opens first) | Live prediction result with a pitch that highlights the predicted zone, a probability breakdown for all 4 positions, and the 11 statistics as sliders (type an exact value in the box next to each one). Every change re-predicts straight away. **ATT / MID / DEF / GK** load a real held-out player and show the ground truth; **Upload Player CSV** loads a player from a file. **Compare All Models** runs all 6 on the same input. **PREDICT POSITION** or **Enter** predicts on demand; **Clear Data** goes back to a typical (median) player |
 | **Dashboard** | Players, features, positions, best model; test accuracy of every model; players per position |
 | **Data Exploration** | Data-quality checks and what was done about each; class distribution; preprocessing decisions |
 | **Hyperparameter Tuning** | 5-fold CV curves for KNN (K), Decision Tree and Random Forest (max_depth), the selected value and why |
 | **Model Evaluation** | Comparison table (click a row), metrics, confusion matrix and per-position results for each model |
 
-Input units (from the dataset header): Height in cm, Minutes / Match in minutes,
-Pass Success Rate in %, all other features per match. Values outside the
-plausible ranges in `positions.VALID_RANGES` are rejected with a message.
+Input units (from the dataset header): Age in years, Height in cm, Matches as a count,
+Minutes / Match in minutes, Pass Success Rate in %, all other features per match. Values outside the
+plausible ranges in `setup.VALID_RANGES` are rejected with a message.
 
 ### Player CSV
 
@@ -61,16 +86,17 @@ An optional `class` / `position` column (0–3 or a name such as `Defender`) is
 shown as the ground truth.
 
 ```
-Height,Minutes,Yellow Cards,Goals,Assists,Shots,Pass Success,Aerials Won,position
-188,85.5,0.12,0.05,0.04,0.6,84.2,2.4,Defender
+Age,Height,Matches,Minutes,Goals,Assists,Yellow Cards,Red Cards,Shots,Pass Success,Aerials Won,position
+27,188,120,85.5,0.05,0.04,0.12,0.01,0.6,84.2,2.4,Defender
 ```
 
 ## Project layout
 
 ```
 gui.py                 entry point
-knn.py, Logistic.py, tree.py, random_forest.py,
-gradient_boost.py, naive_bayes.py   one script per model (data cleaning, split, tuning, training)
+setup.py               all data prep: load, clean, 80/20 split, imputer + scaler (all 11 features kept)
+supervised/            one script per model (tuning, training, evaluation; no preprocessing)
+  knn.py, Logistic.py, tree.py, random_forest.py, gradient_boost.py, naive_bayes.py
 positions.py           data exploration, data-quality report, model comparison
 dataset                ARFF-style data file
 out_of_position_icon.png, out_of_position_splash.jpg   branding
@@ -90,19 +116,20 @@ docs/screenshots/      screenshots used in this README
 ```
 
 The GUI trains nothing itself: importing each script trains its model exactly as
-the script does, and `ui/models.py` only reads the results. Change a model in its
-script and the GUI follows.
+the script does, and `ui/models.py` only reads the results. Values typed into the
+Predict page go through the same imputer and scaler (`setup.prepare`) before the
+model sees them. Change a model in its script and the GUI follows.
 
-## Results (3,611 players, stratified 80/20 split, random_state = 42)
+## Results (3,611 players, all 11 features, stratified 80/20 split, random_state = 42)
 
 | Model | Test accuracy |
 |-------|---------------|
-| Gradient Boosting | 84.92 % |
-| KNN (K = 19) | 83.26 % |
+| Gradient Boosting | 83.68 % |
+| Random Forest (max_depth = 10) | 83.13 % |
 | Logistic Regression | 82.57 % |
-| Random Forest | 82.57 % |
-| Decision Tree (max_depth = 8) | 79.53 % |
-| Naive Bayes | 77.87 % |
+| KNN (K = 20) | 81.47 % |
+| Decision Tree (max_depth = 7) | 79.53 % |
+| Naive Bayes | 78.15 % |
 
 Tested with Python 3.14, scikit-learn 1.9.1, pandas 3.1.0, numpy 2.5.4,
 matplotlib 3.11.2 and Pillow 12.3.0. Other library versions can change the last
