@@ -46,6 +46,9 @@ python positions.py            # data exploration, tuning summary, model compari
 python supervised/knn.py       # one model: tuning, test metrics, confusion matrix
 ```
 
+The SMOTE comparison at the end of `supervised/knn.py` needs the optional
+`imbalanced-learn` package (`pip install imbalanced-learn`).
+
 ## Data preparation (`setup.py`)
 
 All preprocessing happens once, in `setup.py`, and every model uses its result,
